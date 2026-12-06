@@ -58,6 +58,18 @@ This repo contains the swagger-based docs for the Tachyon Networks Public API ro
 <td><b>Notes </b></td>
 </tr>
 
+
+<tr> 
+<td>1.0.9 </td>
+<td>Dec 6, 2026 </td>
+<td>v1.15.1+</td>
+<td><a href="https://tachyon-networks.github.io/api_docs/tna_30x/v1.0.9/" target="_blank">API routes</a></td>
+<td><a href="https://tachyon-networks.github.io/api_docs/tna_30x/v1.0.9/keys.html">Config keys</a> </td>
+<td>
+See "API changes" in the <a href="https://tachyon-networks.freshdesk.com/support/solutions/articles/67000710575-tna-300-series-firmware-releases"> v1.15.2 release notes</a> for a full list of changes in this version.  <hr><b>Note: the default root login will no longer be allowed to access any routes until the  password is changed. </b>
+</td>
+</tr>
+
 <tr> 
 <td>1.0.8 </td>
 <td>May 21, 2026 </td>

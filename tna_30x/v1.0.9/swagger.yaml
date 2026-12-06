@@ -1,0 +1,1733 @@
+openapi: '3.0.2'
+info:
+  title: Tachyon Networks Public API v1.0.9
+  version: '1.0.9'
+  description: Use this API to access information and configure your Tachyon Networks TNA-300 series devices, running firmware 1.15.2 and later. Additional usage tips can be found on the support site <a href="https://tachyon-networks.freshdesk.com/support/solutions/articles/67000659777-tna-30x-restful-api" target="_new">here</a>.<br/><br/><b>Password policy:</b> a session opened with the factory default login (root / admin) is refused by every route except <code>GET/POST /password</code> until the password has been changed. The <code>/password</code> route enforces the password rules listed by <code>GET /password</code> (8 to 64 printable ASCII characters, at least 3 of lowercase, uppercase, digit and symbol, not containing the user name, not the factory default or a commonly used password). <code>POST /config</code> only receives password hashes, so it cannot check strength, but it refuses any config that sets the factory default login.
+servers:
+  - url: http://{deviceMgmtIp}/cgi.lua/apiv1
+    variables:
+      deviceMgmtIp:
+        default: 192.168.2.1
+        description: Device's management IP address
+security:
+  - cookieAuth: []
+paths:
+  /login:
+    post:
+      summary: Authenticate and start an API session
+      description: Post login credentials to your device in order to authenticate your client. If the device still uses the factory default login, the response carries <code>password_change_required</code> and the session may only call <code>GET /password</code> and <code>POST /password</code> until a new password has been set; every other route answers 403.
+      requestBody:
+        description: Login credentials.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  description: User's username.
+                  type: string
+                  example: root
+                password:
+                  description: User's password.
+                  type: string
+                  example: admin
+      responses:
+        200:
+          description: Successful login response containing api token.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                    example: BCIHXGDDAAAAAAGVLFXNDYXRCCCJKGQFFA2F7BW2VPPN6===
+                    description: API token that will need to be included in subsequent API requests.
+                  level:
+                    type: integer
+                    example: 0
+                    enum: [0, 9]
+                    description: User access level. 0 = Admin, 9 = Read-only.
+                  auth:
+                    type: boolean
+                    example: true
+                    description: Authorization status.
+                  password_change_required:
+                    type: boolean
+                    example: true
+                    description: Only present (and true) when the login used the factory default credentials. The session is restricted to the /password route until the password has been changed with POST /password.
+              examples:
+                login-ok:
+                  summary: POST /login - successful login
+                  value:
+                    {"token":"BCIHXGDDAAAAAAGVLFXNDYXRCCCJKGQFFA2F7BW2VPPN6===","level":0,"auth":true}
+                login-default-credentials:
+                  summary: POST /login - factory default credentials, password change required
+                  value:
+                    {"token":"BCIHXGDDAAAAAAGVLFXNDYXRCCCJKGQFFA2F7BW2VPPN6===","level":0,"auth":true,"password_change_required":true}
+        401:
+          description: Failed login response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+    delete:
+      summary: End the current API session
+      description: Logout of your API session.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API token representing the session you wish to delete.
+          required: true
+      responses:
+        200:
+          description: Ok status response is always returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericSuccessReponse'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+  /password:
+    get:
+      summary: Get the password requirements for the current session
+      description: Describes the password change available to the current session, including the password rules and whether the current password must be supplied. This route is reachable by sessions opened with the factory default credentials. It requires an admin-level session; read-only users receive 403.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      responses:
+        200:
+          description: Password change details for the session user.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    example: root
+                    description: The account the password change applies to (the user of the current session).
+                  country:
+                    type: string
+                    example: US
+                    description: The currently configured regulatory country code (wireless.country). May be null when not yet set.
+                  current_password_required:
+                    type: boolean
+                    example: true
+                    description: Whether POST /password must include current_password. False when the session was opened with the factory default credentials, true otherwise.
+                  requirements:
+                    type: array
+                    description: Human readable list of the password rules enforced by POST /password.
+                    items:
+                      type: string
+                    example:
+                      - Between 8 and 64 characters long
+                      - "Contains at least 3 of: lowercase letter, uppercase letter, digit, symbol"
+                      - Does not contain the user name
+                      - Is not the factory default password or a commonly used password
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+        403:
+          description: The session user is not an admin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                insufficient-access-level:
+                  summary: GET /password - read-only user
+                  value:
+                    {"statusCode":403,"description":"Forbidden","error":{"details":"Authorization Failed","path":"/cgi.lua/apiv1/password"}}
+    post:
+      summary: Change the password of the current session user
+      description: |
+        Changes the credentials of the user that owns the current API session. The new password is sent in plaintext so that the password rules can be enforced; use HTTPS where possible.
+
+        Rules enforced on the new password (also returned by GET /password):
+        * Between 8 and 64 characters long, printable ASCII only.
+        * Contains at least 3 of the 4 classes - lowercase letter, uppercase letter, digit, symbol.
+        * Does not contain the user name (for user names of 3 or more characters).
+        * Is not the factory default password or a commonly used password.
+        * Differs from the current password.
+
+        Unless the session was opened with the factory default credentials, `current_password` is required and must match the user's current password. Only local accounts can be changed; RADIUS and other remote users are rejected.
+
+        This is the only route a session opened with the factory default credentials may use. On success all sessions of the user, including the current one, are closed and the API token is invalidated, so the client must log in again with the new credentials.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      requestBody:
+        description: New credentials.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_password]
+              properties:
+                new_password:
+                  description: The new password. Must satisfy the password rules listed above.
+                  type: string
+                  minLength: 8
+                  maxLength: 64
+                  example: Tachy0n!2026
+                new_username:
+                  description: Optional new user name for the account. Defaults to the current user name. 1 to 24 characters, starting with a letter or underscore, followed by letters, digits, underscores or dashes. Must not already be in use by another user.
+                  type: string
+                  minLength: 1
+                  maxLength: 24
+                  pattern: '^[A-Za-z_][A-Za-z0-9_-]*$'
+                  example: admin
+                current_password:
+                  description: The user's current password. Required unless the session was opened with the factory default credentials (see current_password_required in GET /password).
+                  type: string
+                  example: admin
+                country:
+                  description: Optional two letter regulatory country code (wireless.country) to set at the same time as the password, for first time setup.
+                  type: string
+                  pattern: '^[A-Z]{2}$'
+                  example: US
+            examples:
+              first-time-setup:
+                summary: POST /password - replace the factory default login during first time setup
+                value:
+                  {"new_username":"admin","new_password":"Tachy0n!2026","country":"US"}
+              change-password:
+                summary: POST /password - change the password of an existing user
+                value:
+                  {"current_password":"OldPassw0rd!","new_password":"Tachy0n!2026"}
+      responses:
+        200:
+          description: Credentials changed. The current session has been closed; log in again with the new credentials.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  username:
+                    type: string
+                    example: admin
+                    description: The (possibly renamed) user name the new password applies to.
+        400:
+          description: Failure response when the request body or the new credentials are invalid. Only the first failed rule is reported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                too-short:
+                  summary: POST /password - password length out of range
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Password must be between 8 and 64 characters long","path":"/cgi.lua/apiv1/password"}}
+                too-few-classes:
+                  summary: POST /password - not enough character classes
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Password must contain at least 3 of: lowercase letter, uppercase letter, digit, symbol","path":"/cgi.lua/apiv1/password"}}
+                non-ascii:
+                  summary: POST /password - non printable or non ASCII characters
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Password may only contain printable ASCII characters","path":"/cgi.lua/apiv1/password"}}
+                factory-default:
+                  summary: POST /password - factory default password
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Password must not be the factory default password","path":"/cgi.lua/apiv1/password"}}
+                contains-username:
+                  summary: POST /password - password contains the user name
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Password must not contain the user name","path":"/cgi.lua/apiv1/password"}}
+                too-common:
+                  summary: POST /password - commonly used password
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Password is too common","path":"/cgi.lua/apiv1/password"}}
+                same-as-current:
+                  summary: POST /password - same as the current password
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"New password must differ from the current password","path":"/cgi.lua/apiv1/password"}}
+                invalid-username:
+                  summary: POST /password - invalid new user name
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid user name","path":"/cgi.lua/apiv1/password"}}
+                username-in-use:
+                  summary: POST /password - new user name already taken
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"User name is already in use","path":"/cgi.lua/apiv1/password"}}
+                invalid-country:
+                  summary: POST /password - invalid country code
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid country code","path":"/cgi.lua/apiv1/password"}}
+                not-local-account:
+                  summary: POST /password - RADIUS or remote user
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"User is not a local account","path":"/cgi.lua/apiv1/password"}}
+                invalid-content:
+                  summary: POST /password - body is not a JSON object
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Bad request - invalid content","path":"/cgi.lua/apiv1/password"}}
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+        403:
+          description: The supplied current_password does not match the user's current password, or the session user is not an admin (read-only users cannot use this route).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                wrong-current-password:
+                  summary: POST /password - current password incorrect
+                  value:
+                    {"statusCode":403,"description":"Forbidden","error":{"details":"Current password is incorrect","path":"/cgi.lua/apiv1/password"}}
+                insufficient-access-level:
+                  summary: POST /password - read-only user
+                  value:
+                    {"statusCode":403,"description":"Forbidden","error":{"details":"Authorization Failed","path":"/cgi.lua/apiv1/password"}}
+        500:
+          description: JSON object containing error information in the event that the new credentials could not be saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                persist-failed:
+                  summary: POST /password - config persist failed
+                  value:
+                    {"statusCode":500,"description":"Internal Server Error","error":{"details":"Failed config persist","path":"/cgi.lua/apiv1/password"}}
+  /reboot:
+    post:
+      summary: Reboot the device
+      description: Reboot the device.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      responses:
+        200:
+          description: Ok status response is always returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericSuccessReponse'
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+  /update:
+    get:
+      summary: Get firmware task status
+      description: Get the current firmware task status details, if they exist.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      responses:
+        200:
+          description: Response object containing details about the current firmware upgrade task. An empty object will be returned if no task exists.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    description: Status of the current firmware update task. A download is PENDING until it starts, then IN_PROGRESS, then SUCCESS. Flashing is IN_PROGRESS, then COMPLETE. Either can end in FAIL, in which case the error field holds the reason.
+                    type: string
+                    enum: [PENDING, IN_PROGRESS, SUCCESS, COMPLETE, FAIL]
+                    example: FAIL
+                  state:
+                    description: Current state of the firmware update task.
+                    type: string
+                    enum: [FIRMWARE_DOWNLOAD, FIRMWARE_FLASHING]
+                    example: FIRMWARE_DOWNLOAD
+                  last_changed:
+                    description: Timestamp of the last change to the firmware update task.
+                    type: integer
+                    example: 1621635010
+                  error:
+                    description: Optional detailed error message in the case of the FAIL status.
+                    type: string
+                    example: "Unable to download file: curl(6) - Couldn't resolve host 'bad-firmware-url.com'"
+                  comment:
+                    description: Optional non-error comment/message regarding the task's current status. This field is only populated after flashing is complete.
+                    type: string
+                    example: Reboot device for the new firmware to become active.
+                  url:
+                    description: URL of the firmware provided by the user. Included for FIRMWARE_DOWNLOAD states.
+                    type: string
+                    example: https://bad-firmware.url
+              examples:
+                no-task:
+                  summary: GET /update - no task exists
+                  value: {}
+                bad-url:
+                  summary: GET /update - invalid firmware URL
+                  value:
+                    {"statusCode":400,"error":{"details":"Invalid firmware URL, only http/https protocols are currently supported.","path":"/cgi.lua/apiv1/update"},"description":"Bad Request"}
+                download-success:
+                  summary: GET /update - download succeeded
+                  value:
+                    {"status":"SUCCESS","url":"https://tachyon-networks.com/fw/tna-30x-1.11.1-r53981-20230426-tn-110-prs-squashfs-sysupgrade.bin","state":"FIRMWARE_DOWNLOAD","last_changed":1682628473}
+                download-failure:
+                  summary: GET /update - download failed
+                  value:
+                    {"state":"FIRMWARE_DOWNLOAD","last_changed":1682628379,"status":"FAIL","url":"https://badurl.com","error":"Unable to download file: curl: (28) Failed to connect to badurl.com port 443: Operation timed out\n"}
+                flashing-in-progress:
+                  summary: GET /update - flashing in progress
+                  value:
+                    {"status":"IN_PROGRESS","last_changed":1682628956,"state":"FIRMWARE_FLASHING"}
+                download-pending:
+                  summary: GET /update - download requested, not yet started
+                  value:
+                    {"status":"PENDING","url":"https://tachyon-networks.com/fw/firmware.bin","state":"FIRMWARE_DOWNLOAD","last_changed":1682628470}
+                flashing-complete:
+                  summary: GET /update - flashing complete
+                  value:
+                    {"status":"COMPLETE","last_changed":1682628969,"comment":"Reboot device for the new firmware to become active.","state":"FIRMWARE_FLASHING"}
+                flashing-failure:
+                  summary: GET /update - flashing failed
+                  value:
+                    {"status":"FAIL","error":"Invalid firmware upgrade: local firmware file is missing.","state":"FIRMWARE_FLASHING","last_changed":1682890699}
+        400:
+          description: Failure response for an invalid request, such as missing one or more parameters.
+          content:
+            application/json:
+              schema:
+                type: object
+              examples:
+                invalid-url:
+                  summary: GET /update - invalid firmware URL
+                  value:
+                    {"statusCode":400,"error":{"details":"Invalid firmware URL, only http/https protocols are currently supported.","path":"/cgi.lua/apiv1/update"},"description":"Bad Request"}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+    put:
+      summary: Download a firmware image from a URL
+      description: Instruct the device to asynchronously download a firmware file from the specified URL.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      requestBody:
+        description: Firmware download request.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [firmware_url]
+              properties:
+                firmware_url:
+                  description: URL of the firmware file to download. Only http and https protocols are supported. The device converts the whole URL to lower case before downloading, so the file must be reachable at a lower case path.
+                  type: string
+                  example: https://tachyon-networks.com/firmware/tna-30x-1.11.0-upgrade-squashfs.bin
+      responses:
+        200:
+          description: Success response returned after performing basic validation on the parameters. Use the GET /update route to fetch the actual download status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericSuccessReponse'
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+        400:
+          description: Failure response for an invalid request, such as a missing body or an unusable firmware_url.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                missing-body:
+                  summary: PUT /update - missing or non-JSON body
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Missing message body","path":"/cgi.lua/apiv1/update"}}
+                missing-url:
+                  summary: PUT /update - firmware_url missing or invalid
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Missing or invalid firmware_url","path":"/cgi.lua/apiv1/update"}}
+                unsupported-protocol:
+                  summary: PUT /update - firmware_url is not http or https
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid firmware URL, only http/https protocols are currently supported.","path":"/cgi.lua/apiv1/update"}}
+    post:
+      summary: Flash the downloaded firmware
+      description: Instruct the device to begin flashing the previously-downloaded firmware to the alternate bootbank, and optionally reset to defaults upon next bootup. This process will not affect the operation of the device - firmware will be updated only upon reboot. The same goes for resetting to defaults.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      requestBody:
+        description: Optional flash parameters.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reset:
+                  description: Whether or not the device should be reset to defaults after flashing is complete.
+                  type: boolean
+                  example: false
+                  default: false
+                force:
+                  description: Whether or not the device should force flash the firmware image, even if it appears invalid. Only honoured together with a valid force_secret; without one the request is rejected with 400. Please contact support if you plan on using this field.
+                  type: boolean
+                  example: false
+                  default: false
+                force_secret:
+                  description: Authorization string required when force is true. Provided by Tachyon Networks support.
+                  type: string
+      responses:
+        200:
+          description: Success response will be returned if firmware was successfully downloaded and validated, and flashing has begun. Use the GET /update route to check on the status of the flashing process.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericSuccessReponse'
+        400:
+          description: Failure response for an invalid request, such as missing one or more parameters, or a missing firmware image.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                no-firmware-uploaded:
+                  summary: POST /update - no firmware file uploaded
+                  value: {"statusCode":400,"error":{"details":"Invalid firmware upgrade: local firmware file is missing.","path":"/cgi.lua/apiv1/update"},"description":"Bad Request"}
+                bad-firmware-file:
+                  summary: POST /update - firmware file failed validation
+                  value: {"statusCode":400,"error":{"details":"Invalid firmware file: local firmware file didn't pass validation.","path":"/cgi.lua/apiv1/update"},"description":"Bad Request"}
+                already-flashing:
+                  summary: POST /update - flashing already in progress
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Flashing is already in progress","path":"/cgi.lua/apiv1/update"}}
+                malformed-body:
+                  summary: POST /update - body is not valid JSON
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Malformed request","path":"/cgi.lua/apiv1/update"}}
+                force-not-authorized:
+                  summary: POST /update - force without a valid force_secret
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid flash parameters","path":"/cgi.lua/apiv1/update"}}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+  /stats:
+    get:
+      summary: Get device statistics
+      description: Fetch system, wireless, ethernet, and/or network statistics from the device.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+        - in: query
+          name: type
+          schema:
+            type: string
+            example: system,wireless
+          description: "Type of stats to fetch: system, wireless, ethernet, and/or network (multiple types can be specified in a comma-separated list)."
+          required: true
+      responses:
+        200:
+          description: JSON object containing the requested stats. See output examples below. These should roughly match up to what's shown in the web UI dashboard.
+          content:
+            application/json:
+              schema:
+                type: object
+              examples:
+                wireless-stats:
+                  summary: GET /stats?type=wireless - wireless statistics
+                  value:
+                    {"wireless":{"peers":[{"system_name":"Tachyon 303X demo client","system_desc":"Tachyon Networks TNA-303X+AK100: v1.12.2 r54903","fw":"1.12.2.r54903","rx_bytes":3054236,"rx_sector":32,"snr":16,"rssi":-42,"retry_histogram":{"0":1350,"7-9":0,"4-6":3,"10+":0,"1-3":8},"tx_packets":325,"rx_packets":24299,"connection_time":5494,"mac":"78:5E:E8:D0:10:22","ipv6":"fe80::7a5e:e8ff:fed0:1020","rx_mcs":9,"tx_mcs":11,"ipv4":"192.168.201.150","tx_rate":3850,"mcs_histogram":{"mcs_9":2,"mcs_7":0,"mcs_3":0,"mcs_2":0,"mcs_5":0,"mcs_1":0,"mcs_10":1,"mcs_12":0,"mcs_8":0,"mcs_11":1344,"mcs_4":0,"mcs_6":3},"tx_sector":32,"tx_bytes":50158,"remote_rssi":-51,"iface_name":"prs0","rx_rate":2502,"est_link_distance":11,"antenna_kit":"ak+100","model":"TNA-303X","radio_name":"wlan0","target_rssi":-56},{"system_name":"Tachyon 302 lab client","system_desc":"Tachyon Networks TNA-302: v1.12.2 r54903","fw":"1.12.2.r54903","rx_bytes":3058100,"rx_sector":32,"snr":12,"rssi":-46,"retry_histogram":{"0":1349,"7-9":0,"4-6":2,"10+":0,"1-3":17},"tx_packets":323,"rx_packets":24297,"connection_time":5493,"mac":"78:5E:E8:D0:00:24","ipv6":"fe80::7a5e:e8ff:fed0:22","rx_mcs":1,"tx_mcs":9,"ipv4":"192.168.99.152","tx_rate":2502,"mcs_histogram":{"mcs_9":1343,"mcs_7":4,"mcs_3":1,"mcs_2":0,"mcs_5":0,"mcs_1":0,"mcs_10":0,"mcs_12":0,"mcs_8":0,"mcs_11":0,"mcs_4":1,"mcs_6":0},"tx_sector":32,"tx_bytes":42483,"remote_rssi":-47,"iface_name":"prs1","rx_rate":385,"est_link_distance":10,"antenna_kit":"none","model":"TNA-302","radio_name":"wlan0","target_rssi":-45}],"histogram_updated_at":1672898129,"radios":{"wlan0":{"antenna_kit":"none","channel_width":2160,"boresight_lock":false,"op_mode":"master","ptp":false,"ssid":"boring-ssid-name","radio_temp":46,"freq":69120,"rx_packets":24299,"tx_packets":52333,"rx_bytes":3672422,"tx_bytes":9808242,"modem_temp":50,"name":"wlan0","channel":6,"mac":"78:5E:E8:D0:FF:F3","security":"WPA2-PSK (GCMP)"}}}}
+                ethernet-stats-multi-port:
+                  summary: GET /stats?type=ethernet - multi-port ethernet statistics
+                  value:
+                    {"ethernet":{"ports":{"eth0":{"rx_bytes":1299436,"tx_bytes":4841326,"link":true,"autoneg":true,"port":4,"tx_error":0,"rx_packets":7758,"speed":2500,"rx_error":0,"tx_packets":4631,"duplex":"full"},"eth1":{"rx_bytes":0,"tx_bytes":1088289,"data_disabled":false,"link":false,"autoneg":true,"tx_packets":5964,"rx_packets":0,"tx_error":0,"poe_out":true,"port":3,"rx_error":0}},"switch_mac":"78:5E:E8:D0:FF:F1"}}
+                ethernet-stats-303L:
+                  summary: GET /stats?type=ethernet - single port (303L)
+                  value:
+                    {"ethernet":{"ports":{"eth0":{"duplex":"full","tx_bytes":701206550,"link":true,"autoneg":true,"tx_error":0,"rx_error":0,"tx_packets":2053033,"name":"eth0","rx_packets":64387389,"speed":1000,"rx_bytes":15541960462,"mac":"78:5E:E8:D0:EC:04"}}}}
+                system-stats:
+                  summary: GET /stats?type=system - system statistics
+                  value:
+                    {"system":{"bootbanks":{"backup":{"bootbank":1,"version":"1.11.2 rev 54120"},"active":{"bootbank":2,"version":"1.12.1 rev 54920"}},"epoch_time":1672872740,"uptime":82342,"fw_version":"1.12.2 rev 54920","description":"","serial_no":"TNA30100036B10","cpu_usage_percent":0,"memory":{"used":133083136,"usage":32,"total":419270656,"free":286187520},"name":"Tachyon Networks PtMP","model":"TNA-301","location":"A/V Closet","hostname":"tachyon-ptmp-ap","clock_datetime":"2023/01/04 14:52:20","cpu_temp":47, "longitude":112, "latitude":45}}
+                network-stats:
+                  summary: GET /stats?type=network - network statistics
+                  value:
+                    {"network":{"zones":{"wan":{"mgmt_vlan":{"enabled":false},"data_bridge":{"mac":"78:5E:E8:D0:FF:F1","ipv6":{"ip_address":["fe80::7a5e:e8ff:fed0:fff1/64"]},"data_vlan":{"enabled":false},"ipv4":{"ip_address":["192.168.99.48/24"],"gateway":"192.168.99.1"},"interface":"br-wan"}}},"dns":{"wan":["1.1.1.1","1.0.0.1"],"dhcp.br-wan":["1.1.1.1","8.8.8.8"]},"hostname":"tachyon-ptmp-ap","dhcp_status":{"br-wan":[[{"discovery":true,"lease_server":"192.168.99.1","fallback":{"prefix":24,"ip":"192.168.1.1"},"custom_dns":true,"ip":"192.168.99.48","prefix":24,"gateway":"192.168.99.1","metric":0,"lease_acquired":1672872614,"status":"renew","lease_lifetime":600}]]},"dns6":{"wan":{},"dhcp.br-wan":{}}}}
+                network-stats-with-vlans:
+                  summary: GET /stats?type=network - network statistics with VLANs
+                  value:
+                    {"network":{"zones":{"wan":{"mgmt_vlan":{"enabled":true,"ipv6":{"ip_address":["fe80::7a5e:e8ff:fed0:1020/64"]},"vlan_id":106,"ipv4":{"ip_address":["192.168.201.150/24"],"gateway":"192.168.201.1"},"mac":"78:5E:E8:D0:10:20","interface":"br-mgmt106"},"data_bridge":{"mac":"78:5E:E8:D0:10:20","ipv6":{"ip_address":["fe80::7a5e:e8ff:fed0:1020/64"]},"data_vlan":{"enabled":true,"vlan_id":99},"ipv4":{"ip_address":["192.168.3.1/24"]},"interface":"br-wan"}}},"dns":{"wan":{},"dhcp.br-mgmt106":["8.8.8.8"]},"hostname":"tachyon-networks","dhcp_status":{"br-mgmt106":[[{"discovery":true,"lease_server":"192.168.201.1","fallback":{"prefix":24,"ip":"192.168.1.2"},"custom_dns":true,"ip":"192.168.201.150","prefix":24,"metric":0,"gateway":"192.168.201.1","lease_acquired":1672872914,"status":"renew","lease_lifetime":600}]]},"dns6":{"wan":{},"dhcp.br-mgmt106":{}}}}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+        400:
+          description: Failure response when the type query parameter is missing. Unknown types in the list are ignored rather than rejected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                missing-type:
+                  summary: GET /stats - type parameter missing
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Bad request - 'type' parameter missing","path":"/cgi.lua/apiv1/stats"}}
+  /speedtest:
+    get:
+      summary: Get the last speedtest results
+      description: Get the last results of a speedtest initiated via the POST /speedtest route.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      responses:
+        200:
+          description: JSON object containing the last speedtest results, or an empty object if none exists. See the support site for additional examples.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  last_changed:
+                    type: integer
+                    example: 1672813492
+                    description: Timestamp containing the date/time that the speedtest results were last updated.
+                  peer_mac:
+                    type: string
+                    example: 78:5E:E8:D0:00:24
+                    description: The MAC address of the peer where the speedtest was run.
+                  reverse:
+                    type: boolean
+                    example: true
+                    description: Whether or not this speedtest direction was reversed.
+                  status:
+                    type: string
+                    example: ok
+                    enum: [ok, error]
+                    description: General status of the speedtest.
+                  error:
+                    type: string
+                    example: "speedtest: already running, aborted"
+                    description: Description of the error, if status is set to 'error'.
+                  mbps:
+                    type: number
+                    example: 2186.33056640625
+                    description: The speed in mbps achieved during this speedtest. This will be missing if the speedtest could not be run.
+              examples:
+                valid-test:
+                  summary: GET /speedtest - completed test
+                  value:
+                    {"last_changed":1673316582,"peer_mac":"78:5E:E8:D0:10:22","reverse":false,"status":"ok","mbps":2714.90576171875}
+                valid-no-results:
+                  summary: GET /speedtest - test not started
+                  value: {}
+                error-no-response:
+                  summary: GET /speedtest - failed test
+                  value: {"last_changed":1673316706,"peer_mac":"78:5E:E8:D0:10:23","reverse":false,"status":"error","error":"Remote peer does not respond"}
+                error-already-running:
+                  summary: GET /speedtest - already running
+                  value: {"last_changed":1673316639,"peer_mac":"78:5E:E8:D0:10:22","reverse":false,"status":"error","error":"speedtest: already running, aborted."}
+                error-invalid-peer:
+                  summary: GET /speedtest - invalid peer
+                  value: {"last_changed":1673316673,"peer_mac":"blahblah","reverse":false,"status":"error","error":"Invalid peer 78 (detected 2 peer(s))"}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+    post:
+      summary: Start a speedtest
+      description: Begin a speedtest. Peer MAC is only required when performing a speedtest on a device in Access Point mode.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      requestBody:
+        description: Speedtest parameters. Peer MAC is required in AP mode.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                peer_mac:
+                  description: The wireless (wlan0) MAC address of the peer device to test against. Required when the device is operating in AP mode, optional in station mode.
+                  type: string
+                  example: 78:5E:E8:D0:00:24
+                reverse:
+                  description: Set to true to run the speed test in reverse (remote to local).
+                  type: boolean
+                  example: false
+                  default: false
+      responses:
+        200:
+          description: Success response when starting a speedtest.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericSuccessReponse'
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+        400:
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statusCode:
+                    description: Error status code matching HTTP status code.
+                    type: integer
+                    example: 400
+                  description:
+                    description: Short description of the error.
+                    example: Bad Request
+                    type: string
+                  error:
+                    type: object
+                    properties:
+                      details:
+                        description: Detailed error message.
+                        type: string
+                        example: Peer mac is required for AP mode.
+                      path:
+                        type: string
+                        description: Route where this error occurred.
+                        example: /cgi.lua/apiv1/speedtest
+              examples:
+                missing-peer-mac:
+                  summary: POST /speedtest - missing peer MAC in AP mode
+                  value: {"statusCode":400,"error":{"details":"Peer mac is required for AP mode.","path":"/cgi.lua/apiv1/speedtest"},"description":"Bad Request"}
+  /aiming:
+    get:
+      summary: Get aiming session status
+      description: Get the current status of the aiming mode session. Returns whether aiming is running or stopped, along with session details if active.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      responses:
+        200:
+          description: JSON object containing the current aiming session status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [running, stopped]
+                    example: running
+                    description: Current status of the aiming session.
+                  last_updated:
+                    type: integer
+                    example: 1682628473
+                    description: Timestamp of the last status update. Only present when aiming is running.
+                  remaining:
+                    type: integer
+                    example: 245
+                    description: Remaining time in seconds for the aiming session. Only present when aiming is running.
+                  channel:
+                    type: integer
+                    example: 5
+                    description: The channel being used during aiming. Only present when aiming is running.
+                  channel_width:
+                    type: integer
+                    example: 2160
+                    description: The channel width being used during aiming. Only present when aiming is running.
+                  duration:
+                    type: integer
+                    example: 300
+                    description: The total duration in seconds for the aiming session. Only present when aiming is running.
+              examples:
+                aiming-running:
+                  summary: GET /aiming - aiming in progress
+                  value:
+                    {"status":"running","last_updated":1682628473,"remaining":245,"channel":5,"channel_width":2160,"duration":300}
+                aiming-stopped:
+                  summary: GET /aiming - aiming not active
+                  value:
+                    {"status":"stopped"}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+    post:
+      summary: Start an aiming session
+      description: Start an aiming mode session. The device will enter aiming mode for the specified duration (default 5 minutes). Only one aiming session can be active at a time.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      requestBody:
+        description: Optional aiming session parameters.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                duration:
+                  description: Duration in seconds for the aiming session. Defaults to 300 (5 minutes) if not specified.
+                  type: integer
+                  example: 300
+                  default: 300
+      responses:
+        200:
+          description: Response indicating the aiming session was successfully started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                    description: Whether the aiming session was successfully started.
+              examples:
+                aiming-started:
+                  summary: POST /aiming - successfully started
+                  value:
+                    {"success":true}
+        409:
+          description: Conflict - an aiming session is already running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                already-running:
+                  summary: POST /aiming - already running
+                  value:
+                    {"statusCode":409,"description":"Conflict","error":{"details":"Already aiming","path":"/cgi.lua/apiv1/aiming"}}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+    delete:
+      summary: Stop the aiming session
+      description: Stop the current aiming mode session.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      responses:
+        200:
+          description: Response indicating the aiming session was stopped successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: Stopping aiming now
+                    description: Status message describing the result.
+              examples:
+                aiming-stopped:
+                  summary: DELETE /aiming - stopped successfully
+                  value:
+                    {"status":"Stopping aiming now"}
+        409:
+          description: Conflict - no aiming session is currently running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                not-running:
+                  summary: DELETE /aiming - not running
+                  value:
+                    {"statusCode":409,"description":"Conflict","error":{"details":"Aiming not running, nothing to stop","path":"/cgi.lua/apiv1/aiming"}}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+  /notify:
+    servers:
+      - url: ws://{deviceMgmtIp}/ws.lua/apiv1
+        variables:
+          deviceMgmtIp:
+            default: 192.168.2.1
+            description: Device's management IP address
+    get:
+      summary: Subscribe to device events over a WebSocket
+      description: >-
+        Open a WebSocket connection to subscribe to asynchronous device events. Note that this
+        endpoint is <b>not</b> served from the <code>/cgi.lua/apiv1</code> base path used by the rest
+        of this API - the full URL is <code>ws://&lt;deviceMgmtIp&gt;/ws.lua/apiv1/notify</code>
+        (use <code>wss://</code> when the device is accessed over HTTPS).<br><br>
+        The connection is authenticated with the same <code>api_token</code> cookie as the other
+        routes, sent with the opening HTTP handshake request. Requests without a valid token are
+        rejected before the connection is upgraded.<br><br>
+        Once the connection is established the device pushes one JSON text frame per event as it
+        happens. The client does not need to send anything; any frames it does send are ignored.
+        Each frame is a JSON object with an <code>event</code> name and a <code>data</code>
+        payload whose contents depend on the event. Frames are at most 65535 bytes.<br><br>
+        Only the <code>aiming</code> event is currently published. Additional events may be added in
+        later firmware releases, so clients should ignore frames carrying an unrecognised
+        <code>event</code> name rather than treating them as an error.<br><br>
+        The device closes the connection when the internal event feed stops, and the client may
+        close it at any time. Aiming events are only emitted while an aiming session is running -
+        see <code>POST /aiming</code> to start one.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+        - in: header
+          name: Connection
+          schema:
+            type: string
+            example: Upgrade
+          description: Standard WebSocket handshake header. Must be <code>Upgrade</code>.
+          required: true
+        - in: header
+          name: Upgrade
+          schema:
+            type: string
+            example: websocket
+          description: Standard WebSocket handshake header. Must be <code>websocket</code>.
+          required: true
+        - in: header
+          name: Sec-WebSocket-Key
+          schema:
+            type: string
+            example: dGhlIHNhbXBsZSBub25jZQ==
+          description: Standard WebSocket handshake header. Base64 encoded random 16 byte nonce.
+          required: true
+        - in: header
+          name: Sec-WebSocket-Version
+          schema:
+            type: integer
+            example: 13
+          description: Standard WebSocket handshake header. Must be <code>13</code>.
+          required: true
+      responses:
+        101:
+          description: >-
+            The connection was upgraded to a WebSocket. The schema below describes the JSON text
+            frames the device sends on the open connection, not the body of this response.
+          headers:
+            Upgrade:
+              schema:
+                type: string
+                example: websocket
+            Connection:
+              schema:
+                type: string
+                example: Upgrade
+            Sec-WebSocket-Accept:
+              schema:
+                type: string
+                example: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotifyEvent'
+              examples:
+                aiming-sample:
+                  summary: aiming - signal sample
+                  value:
+                    {"event":"aiming","data":{"rssi":-55,"target":-49}}
+                aiming-done:
+                  summary: aiming - session finished
+                  value:
+                    {"event":"aiming","data":{"done":true}}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response. The connection is not upgraded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+  /bridge_table:
+    get:
+      summary: Get the bridge table
+      description: Get the output of the bridge table.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      responses:
+        200:
+          description: JSON object containing this device's bridge table entries. The value for the bridge_table field will be an empty object {} when there are no entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bridge_table:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        mac:
+                          description: MAC address of the bridge table entry.
+                          type: string
+                          example: 78:28:ca:32:3c:08
+                        bridge:
+                          description: The name of the bridge interface containing this MAC.
+                          type: string
+                          example: br-wan
+                        iface:
+                          description: The interface behind which this MAC address lives.
+                          type: string
+                          example: eth0
+              examples:
+                ap-bridge-table:
+                  summary: GET /bridge_table - AP with connected clients
+                  value:
+                    {"bridge_table":[{"mac":"0c:62:a6:98:b9:21","bridge":"br-wan","iface":"eth0"},{"mac":"78:5e:e8:d0:10:20","bridge":"br-wan","iface":"prs0"},{"mac":"78:5e:e8:d0:00:22","bridge":"br-wan","iface":"prs1"}]}
+                empty:
+                  summary: GET /bridge_table - no entries
+                  value: {"bridge_table":{}}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                unauth:
+                  summary: GET /bridge_table - unauthorized
+                  value:
+                    {"statusCode":401,"description":"Unauthorized","error":{"details":"Authorization Failed","path":"/cgi.lua/apiv1/bridge_table"}}
+  /config:
+    get:
+      summary: Get the device configuration
+      description: Get the device's current configuration. Go to the <a href="keys.html" target="_new">Config Key Specs</a> page to view the list of available configuration keys and values. Optionally pass target=test to get the current test run status.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+        - in: query
+          name: target
+          schema:
+            type: string
+            enum: [test]
+          description: Set to "test" to retrieve the current test run status instead of the full configuration.
+          required: false
+      responses:
+        200:
+          description: JSON object containing the device's current configuration, or test run status when target=test is specified.
+          content:
+            application/json:
+              schema:
+                type: object
+              examples:
+                full-config:
+                  summary: GET /config - full device configuration
+                  value:
+                    {"config":{"system":{"device_name":"Tachyon Networks PtMP","reset_button":{"enabled":true},"hostname":"tachyon-ptmp-ap","users":[{"username":"root","type":"admin","password_hash":"$1$6Hzch.yD$ULugJ982Yb1D0g8zhqv3T.","enabled":true},{"username":"guest","type":"read-only","password_hash":"$1$/DpVqAVi$ZwWGYO83CGVclJeuwBb5C0","enabled":true}],"device_location":"A/V Closet","timezone":"America/Los_Angeles"},"wireless":{"radios":{"wlan0":{"channel_width":2160,"antenna_kit":"none","ssid":"tachyon-ptmp","channel":6,"max_mcs":12,"mode":"ap","ptp":false,"passphrase":"passphrase","security":"wpapsk"}}},"network":{"wan":{"ipv6":{"enabled":false},"data_vlan":{"enabled":false},"ipv4":{"enabled":true,"prefix":24,"custom_dns":true,"dns_servers":["1.1.1.1","1.0.0.1"],"ipaddr":"192.168.1.1","dhcp_broadcast":false},"mgmt_vlan":{"enabled":false},"ip_mode":"dhcp"},"traffic_control":{"limit_download":{"enabled":false},"limit_upload":{"enabled":false}},"poe_out_enabled":false,"general":{"ageing_time":300,"mtu":1501}},"services":{"snmp":{"v2":{"enabled":true,"community":"public"},"v3":{"enabled":false}},"ping_watchdog":{"enabled":false},"http":{"https_port":443,"port":80},"remote_syslog":{"enabled":false},"snmp_traps":{"enabled":false},"discovery":{"enabled":true,"broadcast_protocols":{"lldp":true,"cdp":true,"mndp":true},"lldp_server":{"enabled":true}},"ntp":{"enabled":true,"servers":["time.google.com","time.cloudflare.com"]}}}}
+                test-run-not-active:
+                  summary: GET /config?target=test - no test running
+                  value:
+                    running: false
+                test-run-active:
+                  summary: GET /config?target=test - test in progress
+                  value:
+                    running: true
+                    timeout: 290
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                unauth:
+                  summary: GET /config - unauthorized
+                  value:
+                    {"statusCode":401,"description":"Unauthorized","error":{"details":"Authorization Failed","path":"/cgi.lua/apiv1/config"}}
+        500:
+          description: JSON object containing error information in the event that a system or fatal error occurs while fetching the config.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                internal-error:
+                  summary: GET /config - internal server error
+                  value:
+                    {"statusCode":500,"description":"Internal Server Error","error":{"details":"System error - internal conversion failed: (internal error detail here)","path":"/cgi.lua/apiv1/config"}}
+    post:
+      summary: Update, test, or dry run the configuration
+      description: Update the device's configuration and restart networking services, or perform a test or dry run. Go to the <a href="keys.html" target="_new">Config Key Specs</a> page to view the list of available configuration keys and values.
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      requestBody:
+        description: Configuration update request. Supply `config` with a config change, optionally with `dry_run` or `test_run`. Or supply `action` to manage an active test run.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                config:
+                  description: "The full device configuration object as returned by GET /config. Modify the desired fields and submit the entire config object. User passwords are supplied as MD5-crypt hashes in system.users[x].password_hash, so the password rules cannot be checked here; a config that sets the factory default login (root / admin) is rejected with 400. Use POST /password to change a password with the rules enforced. See the <a href='keys.html' target='_new'>Config Key Specs</a> page for available keys and values."
+                  type: object
+                  example: {"...": "full device config as fetched from GET /config, with desired changes applied"}
+                dry_run:
+                  description: Whether or not this config change should be a dry run - meaning the device's configuration will not be affected. Set this flag if you wish to check for any errors or to view the list of changed keys before making any real changes. Cannot be set when test_run is true.
+                  type: boolean
+                  example: false
+                  default: false
+                test_run:
+                  description: Whether or not this config change should be a test run - meaning the new configuration will be applied, but if it's not confirmed within the test_duration period, it will revert back to the previous configuration. Cannot be set when dry_run is true. Not allowed when the config change requires a reboot.
+                  type: boolean
+                  example: false
+                  default: false
+                test_duration:
+                  description: When test_run is set to true, optionally specify the test duration in seconds. Defaults to 120 seconds.
+                  type: integer
+                  example: 300
+                  default: 120
+                action:
+                  description: Manage an active test run. The available actions are "abort" (revert to the previous running configuration) and "confirm" (save the current configuration as the running configuration). No config object is needed when using this field.
+                  type: string
+                  enum: [abort, confirm]
+                  example: abort
+      responses:
+        200:
+          description: JSON object containing the information related to a successful configuration update operation or config test action.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status_msg:
+                    description: Detailed status message.
+                    example: Configuration saved, applying changes now.
+                    type: string
+                  test_duration:
+                    description: Only present when a test run was started. The test duration in seconds.
+                    type: integer
+                    example: 120
+                  response:
+                    description: JSON object containing information about the config update operation.
+                    type: object
+                    properties:
+                      reboot_required:
+                        type: boolean
+                        example: false
+                        description: Whether or not a reboot is required to apply these changes.
+                      warnings:
+                        description: JSON object containing config key warnings.
+                        type: object
+                      keys_added:
+                        type: object
+                        description: JSON object containing new config keys.
+                      keys_removed:
+                        type: object
+                        description: JSON object containing removed config keys.
+                      keys_changed:
+                        type: object
+                        description: JSON object containing changed config keys.
+              examples:
+                dry-run-ap-to-sta-mode:
+                  summary: POST /config - dry run with mode change and traffic shaping
+                  value:
+                    status_msg: Dry run only, no changes made on this device.
+                    response:
+                      reboot_required: true
+                      keys_removed: {"wireless.radios.wlan0.channel":6}
+                      keys_added: {"network.traffic_control.limit_upload.rate_limit":100}
+                      keys_changed: {"wireless.radios.wlan0.mode":{"new":"sta","prev":"ap"},"network.traffic_control.limit_upload.enabled":{"new":true,"prev":false}}
+                      warnings: {"wireless.radios.wlan0.channel":"The key wireless.radios.wlan0.channel is dependent on key wireless.radios.wlan0.mode being set to ap, which it isn't, and will be ignored."}
+                config-change-add-user:
+                  summary: POST /config - successful config save after adding a new user
+                  value:
+                    status_msg: Configuration saved, applying changes now.
+                    response:
+                      reboot_required: false
+                      keys_removed: {}
+                      keys_added: {"system.users.4":{"username":"guest1","type":"read-only","password_hash":"$1$ohSsj1Ga$xF6ruORwRp1TNYmUjRgQn0","enabled":true}}
+                      keys_changed: {}
+                      warnings: {}
+                test-run-started:
+                  summary: POST /config - test run started
+                  value:
+                    status_msg: Configuration test started for 120 seconds
+                    test_duration: 120
+                    response:
+                      reboot_required: false
+                      keys_removed: {}
+                      keys_added: {}
+                      keys_changed: {"system.hostname":{"new":"tachyon-ap-2","prev":"tachyon-ap"}}
+                      warnings: {}
+                action-abort-success:
+                  summary: POST /config - test aborted successfully
+                  value:
+                    status_msg: "Test aborted, reverting to previous configuration"
+                action-confirm-success:
+                  summary: POST /config - test confirmed successfully
+                  value:
+                    status_msg: "Test confirmed, configuration applied permanently"
+        500:
+          description: JSON object containing error information in the event that a system or fatal error occurs.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statusCode:
+                    description: Error status code matching HTTP status code.
+                    type: integer
+                    example: 500
+                  description:
+                    description: Short description of the error.
+                    example: Internal Server Error
+                    type: string
+                  error:
+                    type: object
+                    properties:
+                      details:
+                        description: Detailed error message.
+                        type: string
+                        example: "System error - failed to run config validation: (internal error detail here)"
+                      path:
+                        type: string
+                        description: Route where this error occurred.
+                        example: /cgi.lua/apiv1/config
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+        400:
+          description: Failure response for an invalid request, such as missing one or more parameters, or for passing an invalid config JSON object. For an invalid config, only the first error is returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statusCode:
+                    description: Status code.
+                    type: integer
+                    example: 400
+                  description:
+                    description: Short description of the error.
+                    example: Bad Request
+                    type: string
+                  error:
+                    type: object
+                    properties:
+                      details:
+                        description: Detailed error message.
+                        type: string
+                        example: Missing config in POST data.
+                      path:
+                        type: string
+                        description: Route where this error occurred.
+                        example: /cgi.lua/apiv1/config
+              examples:
+                invalid-config-key:
+                  summary: POST /config - invalid config key
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Configuration validation failed: The key network.traffic_control.limit_upload.rate_limit is missing, but dependent on key network.traffic_control.limit_upload.enabled being set to true","path":"/cgi.lua/apiv1/config"}}
+                malformed-request:
+                  summary: POST /config - missing or non-JSON body
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Malformed request","path":"/cgi.lua/apiv1/config"}}
+                missing-config:
+                  summary: POST /config - no config object supplied
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Missing config in POST data.","path":"/cgi.lua/apiv1/config"}}
+                invalid-test-duration:
+                  summary: POST /config - test_duration is not a number
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid test duration","path":"/cgi.lua/apiv1/config"}}
+                dry-run-and-test-run:
+                  summary: POST /config - dry_run and test_run both set
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Cannot use both dry_run and test_run simultaneously","path":"/cgi.lua/apiv1/config"}}
+                test-run-needs-reboot:
+                  summary: POST /config - test run of a change that requires a reboot
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Config test not allowed when changing params that require a reboot.","path":"/cgi.lua/apiv1/config"}}
+                no-test-running:
+                  summary: POST /config - no test currently running
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"No test is currently running","path":"/cgi.lua/apiv1/config"}}
+                invalid-action:
+                  summary: POST /config - invalid action value
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid action","path":"/cgi.lua/apiv1/config"}}
+                factory-default-credentials:
+                  summary: POST /config - users list sets the factory default login
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Configuration validation failed: The factory default user name and password cannot be set","path":"/cgi.lua/apiv1/config"}}
+        409:
+          description: Failure response when attempting to set config while a test is already ongoing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                config-test-in-progress:
+                  summary: POST /config - config test already in progress
+                  value:
+                    {"statusCode":409,"description":"Conflict","error":{"details":"Configuration test in progress. Confirm or abort the test first.","path":"/cgi.lua/apiv1/config"}}
+  /backup:
+    get:
+      summary: Download a configuration backup
+      description: |
+        Download a backup of the device's current configuration as a tar archive. This is the same backup file that the web UI produces, and it can be restored through the web UI or with `POST /backup`.
+
+        The archive holds the full device configuration, including password hashes and wireless passphrases, so store it securely. A backup can only be restored to the same device model.
+
+        Requires an admin-level session.
+
+        Example: `curl -b "api_token=<token>" -OJ "http://192.168.2.1/cgi.lua/apiv1/backup"`
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+        - in: query
+          name: date
+          schema:
+            type: string
+            example: 20261130T101500Z
+          description: Optional label used as the first part of the suggested file name, in place of the device's current UTC date and time. Characters other than letters, digits, dash, underscore and period are removed.
+          required: false
+      responses:
+        200:
+          description: The backup file. The suggested file name is &lt;date&gt;.&lt;model&gt;.tar.
+          headers:
+            Content-Disposition:
+              description: Suggested file name and size of the backup.
+              schema:
+                type: string
+                example: attachment; filename=20261130T101500Z.TNA-303X.tar; size=10240
+            Cache-Control:
+              schema:
+                type: string
+                example: max-age=0, must-revalidate
+          content:
+            application/x-tar:
+              schema:
+                type: string
+                format: binary
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+        500:
+          description: JSON object containing error information in the event that the backup file could not be created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                backup-failed:
+                  summary: GET /backup - backup could not be created
+                  value:
+                    {"statusCode":500,"description":"Internal Server Error","error":{"details":"Failed to create device backup file","path":"/cgi.lua/apiv1/backup"}}
+    post:
+      summary: Restore a configuration backup
+      description: |
+        Upload a backup file produced by `GET /backup` (or by the web UI) and restore the configuration it holds. The file is sent as `multipart/form-data` in a file field named `cfg`. The maximum upload size is 8 MB.
+
+        The configuration in the backup replaces the device's current configuration; it is not merged with it. Before anything is changed the backup is checked: it must be for this device model, and its configuration must pass the same validation as `POST /config`. A backup that would set the factory default login (root / admin) is rejected, unless the device is already using that login.
+
+        Once the backup passes those checks the configuration is saved and applied. If the change requires a reboot, the device reboots within 3 seconds of responding; otherwise services are reloaded. The `response` object lists the differences between the current configuration and the restored one, in the same format as `POST /config`.
+
+        Set `test_run` to restore the backup as a configuration test instead. The restored configuration is applied but reverts to the previous one unless it is confirmed within `test_duration` seconds. Use `POST /config` with `action` set to `confirm` or `abort` to end the test, and `GET /config?target=test` to check on it. A test run is not allowed when the restored configuration requires a reboot. There is no dry run option for a restore.
+
+        `test_run` and `test_duration` may be sent either as form fields alongside the file or as query string parameters.
+
+        Requires an admin-level session.
+
+        Example: `curl -b "api_token=<token>" -F "cfg=@backup.tar" "http://192.168.2.1/cgi.lua/apiv1/backup"`
+      parameters:
+        - in: cookie
+          name: api_token
+          schema:
+            type: string
+          description: API auth token.
+          required: true
+      requestBody:
+        description: The backup file, with optional test run settings.
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [cfg]
+              properties:
+                cfg:
+                  description: The backup file to restore. The form part must carry a file name, as it does when sent as a file upload.
+                  type: string
+                  format: binary
+                test_run:
+                  description: Set to the string "true" to restore the backup as a configuration test. Any other value is treated as false.
+                  type: string
+                  enum: ["true", "false"]
+                  example: "false"
+                  default: "false"
+                test_duration:
+                  description: When test_run is true, optionally specify the test duration in seconds. Defaults to 120 seconds.
+                  type: integer
+                  example: 300
+                  default: 120
+      responses:
+        200:
+          description: JSON object describing the restored configuration, or the configuration test that was started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status_msg:
+                    description: Detailed status message.
+                    example: Configuration saved, applying changes now.
+                    type: string
+                  test_duration:
+                    description: Only present when a test run was started. The test duration in seconds.
+                    type: integer
+                    example: 120
+                  response:
+                    description: JSON object describing how the restored configuration differs from the current one.
+                    type: object
+                    properties:
+                      reboot_required:
+                        type: boolean
+                        example: false
+                        description: Whether or not a reboot is required to apply these changes.
+                      warnings:
+                        description: JSON object containing config key warnings.
+                        type: object
+                      keys_added:
+                        type: object
+                        description: JSON object containing new config keys.
+                      keys_removed:
+                        type: object
+                        description: JSON object containing removed config keys.
+                      keys_changed:
+                        type: object
+                        description: JSON object containing changed config keys.
+              examples:
+                restore-applied:
+                  summary: POST /backup - backup restored and applied
+                  value:
+                    status_msg: Configuration saved, applying changes now.
+                    response:
+                      reboot_required: false
+                      keys_removed: {}
+                      keys_added: {}
+                      keys_changed: {"system.hostname":{"new":"tachyon-ap","prev":"tachyon-ap-2"}}
+                      warnings: {}
+                restore-reboot:
+                  summary: POST /backup - backup restored, device rebooting
+                  value:
+                    status_msg: Configuration changed, rebooting within the next 3 seconds.
+                    response:
+                      reboot_required: true
+                      keys_removed: {}
+                      keys_added: {}
+                      keys_changed: {"wireless.radios.wlan0.mode":{"new":"sta","prev":"ap"}}
+                      warnings: {}
+                restore-test-run:
+                  summary: POST /backup - restore started as a test run
+                  value:
+                    status_msg: Configuration test started for 120 seconds
+                    test_duration: 120
+                    response:
+                      reboot_required: false
+                      keys_removed: {}
+                      keys_added: {}
+                      keys_changed: {"system.hostname":{"new":"tachyon-ap","prev":"tachyon-ap-2"}}
+                      warnings: {}
+        400:
+          description: Failure response for an invalid request or a backup file that cannot be restored to this device. For an invalid configuration, only the first error is returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                missing-file:
+                  summary: POST /backup - no file in the cfg field
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Bad request - backup file 'cfg' missing","path":"/cgi.lua/apiv1/backup"}}
+                invalid-test-duration:
+                  summary: POST /backup - test_duration is not a number
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid test duration","path":"/cgi.lua/apiv1/backup"}}
+                invalid-file:
+                  summary: POST /backup - not a backup file
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid backup file","path":"/cgi.lua/apiv1/backup"}}
+                wrong-model:
+                  summary: POST /backup - backup from another device model
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Backup file is for another device model","path":"/cgi.lua/apiv1/backup"}}
+                no-configuration:
+                  summary: POST /backup - backup holds no configuration
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Backup file has no configuration","path":"/cgi.lua/apiv1/backup"}}
+                unreadable-configuration:
+                  summary: POST /backup - configuration in the backup cannot be read
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Invalid backup file: no readable config","path":"/cgi.lua/apiv1/backup"}}
+                invalid-configuration:
+                  summary: POST /backup - configuration in the backup failed validation
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Configuration validation failed: (validation error detail here)","path":"/cgi.lua/apiv1/backup"}}
+                factory-default-credentials:
+                  summary: POST /backup - backup sets the factory default login
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Configuration validation failed: The factory default user name and password cannot be set","path":"/cgi.lua/apiv1/backup"}}
+                test-run-needs-reboot:
+                  summary: POST /backup - test run of a backup that requires a reboot
+                  value:
+                    {"statusCode":400,"description":"Bad Request","error":{"details":"Config test not allowed when changing params that require a reboot.","path":"/cgi.lua/apiv1/backup"}}
+        403:
+          $ref: '#/components/responses/DefaultCredentials'
+        401:
+          description: Unauthorized response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+        409:
+          description: Failure response when attempting to restore a backup while a configuration test is already ongoing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                config-test-in-progress:
+                  summary: POST /backup - config test already in progress
+                  value:
+                    {"statusCode":409,"description":"Conflict","error":{"details":"Configuration test in progress. Confirm or abort the test first.","path":"/cgi.lua/apiv1/backup"}}
+        500:
+          description: JSON object containing error information in the event that a system or fatal error occurs, including an upload that could not be parsed as multipart/form-data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericFailureReponse'
+              examples:
+                read-failed:
+                  summary: POST /backup - backup file could not be read
+                  value:
+                    {"statusCode":500,"description":"Internal Server Error","error":{"details":"Failed to read the backup file","path":"/cgi.lua/apiv1/backup"}}
+                save-failed:
+                  summary: POST /backup - configuration could not be saved
+                  value:
+                    {"statusCode":500,"description":"Internal Server Error","error":{"details":"System error - failed to save config to system.","path":"/cgi.lua/apiv1/backup"}}
+components:
+  responses:
+    DefaultCredentials:
+      description: Forbidden response. Returned by every route except /password while the session was opened with the factory default credentials - change the password with POST /password and log in again. Also returned when the session user's access level is too low for the route - read-only users may only use GET /stats and the /notify WebSocket.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GenericFailureReponse'
+          examples:
+            default-password-must-be-changed:
+              summary: Session still uses the factory default credentials
+              value:
+                {"statusCode":403,"description":"Forbidden","error":{"details":"Default password must be changed: POST /cgi.lua/apiv1/password","path":"/cgi.lua/apiv1/stats"}}
+            insufficient-access-level:
+              summary: Read-only user calling an admin route
+              value:
+                {"statusCode":403,"description":"Forbidden","error":{"details":"Authorization Failed","path":"/cgi.lua/apiv1/config"}}
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: api_token
+  schemas:
+    NotifyEvent:
+      type: object
+      description: A single event frame pushed over the <code>/notify</code> WebSocket.
+      properties:
+        event:
+          type: string
+          description: Name of the event this frame carries.
+          enum: [aiming]
+          example: aiming
+        data:
+          description: Event payload. Contents depend on the <code>event</code> name.
+          oneOf:
+            - $ref: '#/components/schemas/AimingEventData'
+    AimingEventData:
+      type: object
+      description: >-
+        Payload of an <code>aiming</code> event. While an aiming session is running the device
+        emits one sample per second carrying <code>rssi</code> and <code>target</code>. A final
+        frame carrying <code>done</code> is emitted when the session ends, either because the
+        requested duration elapsed or because it was stopped with <code>DELETE /aiming</code>.
+      properties:
+        rssi:
+          type: integer
+          description: Measured signal strength of the peer, in dBm.
+          example: -55
+        target:
+          type: integer
+          description: >-
+            Expected signal strength in dBm for the current link, calculated from the local and
+            peer device models, antenna kits, channel, channel width and distance. Aim the antenna
+            until <code>rssi</code> is as close to this value as possible.
+          example: -49
+        done:
+          type: boolean
+          description: Present and set to true on the final frame of an aiming session.
+          example: true
+    GenericSuccessReponse:
+      type: object
+      properties:
+        status:
+          description: Status of the response.
+          type: string
+          example: ok
+    GenericFailureReponse:
+      type: object
+      properties:
+        statusCode:
+          description: Error status code matching HTTP status code.
+          type: integer
+          example: 401
+        description:
+          description: Short description of the error.
+          example: Unauthorized
+          type: string
+        error:
+          type: object
+          properties:
+            details:
+              description: Detailed error message.
+              type: string
+              example: Authorization Failed
+            path:
+              type: string
+              description: Route where this error occurred.
+              example: /cgi.lua/apiv1/stats
