@@ -27,7 +27,7 @@ This repo contains the swagger-based docs for the Tachyon Networks Public API ro
 </tr>
 
 <tr> 
-<td>1.0.9 </td>
+<td>1.0.10 </td>
 <td>Dec 9, 2026 </td>
 <td>v1.15.1+</td>
 <td><a href="https://tachyon-networks.github.io/api_docs/tna_305/v1.0.10/" target="_blank">API routes</a></td>
