@@ -28,11 +28,21 @@ This repo contains the swagger-based docs for the Tachyon Networks Public API ro
 
 <tr> 
 <td>1.0.9 </td>
+<td>Dec 9, 2026 </td>
+<td>v1.15.1+</td>
+<td><a href="https://tachyon-networks.github.io/api_docs/tna_305/v1.0.10/" target="_blank">API routes</a></td>
+<td><a href="https://tachyon-networks.github.io/api_docs/tna_305/v1.0.10/keys.html">Config keys</a> </td>
+<td>Adding support for new keys added in firmware 1.15.1. See release notes. </td>
+</tr>
+
+
+<tr> 
+<td>1.0.9 </td>
 <td>July 17, 2026 </td>
 <td>v1.15.0+</td>
 <td><a href="https://tachyon-networks.github.io/api_docs/tna_305/v1.0.9/" target="_blank">API routes</a></td>
 <td><a href="https://tachyon-networks.github.io/api_docs/tna_305/v1.0.9/keys.html">Config keys</a> </td>
-<td>Adding support for new keys added in firmware 1.15.0. </td>
+<td>Adding support for new keys added in firmware 1.15.0.  See release notes. </td>
 </tr>
 
 <tr> 
